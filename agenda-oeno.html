@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Agenda Œnologique — Protocoles & Observations</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--
+====================================================================
+  AGENDA ŒNOLOGIQUE — Mini-app locale mono-fichier
+  + Synchronisation cloud gratuite via GitHub Gist (secret)
+  Stockage local (cache) :
+    "agenda-oeno-data"        -> entrées par jour
+    "agenda-oeno-categories"  -> catégories perso (nom + couleur)
+    "agenda-oeno-sync"        -> { token, gistId, lastSync, autoSync }
+  Sync : push auto débounced 2 s, pull au démarrage + toutes les 30 s
+  Sauvegarde manuelle : EXPORT / IMPORT JSON conservés
+====================================================================
+-->
+<style>
+:root{
+  --bg:#1c1410; --panel:#2a1d17; --panel-2:#3a2a22;
+  --ink:#f3e9df; --ink-dim:#bfa898;
+  --accent:#b8336a; --accent-2:#d4af37;
+  --green:#6b8e4e; --warn:#c97b3c; --err:#c44a3a;
+  --border:#4a3528; --radius:10px; --shadow:0 4px 14px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.45}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 22px;background:linear-gradient(180deg,#3a1f1a,#2a1510);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:50;flex-wrap:wrap}
+h1{margin:0;font-size:18px;font-weight:600;letter-spacing:.3px}
+h1 .grape{color:var(--accent-2)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#sync-status{font-size:12px;color:var(--ink-dim);padding:4px 10px;border:1px solid var(--border);border-radius:14px;background:#1c130f;cursor:pointer;white-space:nowrap}
+button,select,input[type="text"],input[type="password"],input[type="date"],input[type="number"],input[type="color"],textarea{
+  background:var(--panel);color:var(--ink);border:1px solid var(--border);border-radius:8px;padding:7px 11px;font-family:inherit;font-size:13px;outline:none
+}
+button{cursor:pointer;transition:background .15s,transform .05s}
+button:hover{background:var(--panel-2)}
+button:active{transform:translateY(1px)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{background:#a02b5e}
+button.ghost{background:transparent}
+button.danger{background:#7a2a2a;border-color:#7a2a2a}
+input[type="color"]{padding:2px;width:42px;height:34px;cursor:pointer}
+input:focus,textarea:focus,select:focus{border-color:var(--accent-2)}
+textarea{width:100%;min-height:110px;resize:vertical;font-size:13px}
+.layout{display:grid;grid-template-columns:1fr;gap:18px;padding:18px 22px;max-width:1400px;margin:0 auto}
+.year-nav{display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.year-nav .year{font-size:22px;font-weight:700;color:var(--accent-2);min-width:90px;text-align:center}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--ink-dim);margin-left:auto;align-items:center}
+.legend .item{display:inline-flex;align-items:center;gap:5px}
+.legend .sw{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid rgba(0,0,0,.3)}
+.legend .empty{font-style:italic}
+.calendar{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+@media (max-width:1100px){.calendar{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:780px){.calendar{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:520px){.calendar{grid-template-columns:1fr}}
+.month{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:10px;box-shadow:var(--shadow)}
+.month h3{margin:2px 4px 8px;font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--accent-2)}
+.month .grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.dow{font-size:10px;color:var(--ink-dim);text-align:center;padding:2px 0}
+.day{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border-radius:5px;background:#1c130f;color:var(--ink-dim);font-size:11px;cursor:pointer;border:1px solid transparent;position:relative;transition:transform .08s,border-color .1s}
+.day:hover{border-color:var(--accent-2);transform:scale(1.08)}
+.day.empty{visibility:hidden;cursor:default}
+.day.today{outline:1.5px solid var(--accent-2);outline-offset:1px}
+.day.has-entry{color:#fff;font-weight:600}
+
+.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:100;align-items:flex-start;justify-content:center;padding:30px 14px;overflow-y:auto}
+.modal-backdrop.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--border);border-radius:14px;max-width:780px;width:100%;box-shadow:var(--shadow)}
+.modal header{position:relative;top:0;background:linear-gradient(180deg,#3a1f1a,#2a1510);border-bottom:1px solid var(--border);border-radius:14px 14px 0 0;padding:14px 18px}
+.modal h2{margin:0;font-size:16px;color:var(--accent-2)}
+.modal-body{padding:16px 18px}
+.modal-footer{padding:12px 18px;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+label{display:block;margin:10px 0 4px;font-size:12px;color:var(--ink-dim);text-transform:uppercase;letter-spacing:.6px}
+.tag-input{display:flex;flex-wrap:wrap;gap:5px;padding:6px;background:#1c130f;border:1px solid var(--border);border-radius:8px;min-height:38px}
+.tag-input input{background:transparent;border:none;flex:1;min-width:100px;color:var(--ink);outline:none;font-size:13px}
+.tag{background:var(--accent);color:#fff;padding:2px 8px;border-radius:12px;font-size:11px;display:inline-flex;align-items:center;gap:5px}
+.tag .x{cursor:pointer;font-weight:bold}
+.attachments{list-style:none;padding:0;margin:8px 0 0}
+.attachments li{display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px;color:var(--ink-dim)}
+.attachments .x{cursor:pointer;color:var(--accent)}
+
+.cat-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cat-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.cat-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:14px;font-size:12px;color:#fff;cursor:pointer;border:2px solid transparent;user-select:none}
+.cat-chip.selected{border-color:var(--accent-2)}
+.cat-chip .del{cursor:pointer;font-weight:bold;opacity:.7}
+.cat-chip .del:hover{opacity:1}
+.cat-none{background:#444}
+
+.search-panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow);display:none}
+.search-panel.open{display:block}
+.search-row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.search-row input[type="text"]{flex:1;min-width:200px}
+.results{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow-y:auto}
+.result{background:#1c130f;border:1px solid var(--border);border-radius:8px;padding:10px;cursor:pointer;transition:border-color .1s}
+.result:hover{border-color:var(--accent-2)}
+.result .date{font-size:12px;color:var(--accent-2);font-weight:600}
+.result .snippet{margin-top:5px;font-size:13px;color:var(--ink-dim)}
+.result mark{background:var(--accent-2);color:#1c130f;padding:0 3px;border-radius:2px}
+.no-results{color:var(--ink-dim);font-style:italic;padding:14px;text-align:center}
+
+.muted{color:var(--ink-dim)}
+.flex{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spacer{flex:1}
+.hint{font-size:11px;color:var(--ink-dim);margin-top:4px;line-height:1.5}
+.box-info{background:#1c130f;border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;color:var(--ink-dim);margin:8px 0}
+.box-info b{color:var(--ink)}
+.status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:middle}
+</style>
+</head>
+<body>
+
+<header>
+  <h1><span class="grape">🍇</span> Agenda Œnologique <span class="muted" style="font-weight:400;font-size:13px;margin-left:8px">protocoles & observations</span></h1>
+  <div class="toolbar">
+    <span id="sync-status" title="Cliquer pour configurer la synchronisation"><span class="status-dot" style="background:#888"></span>Hors-sync</span>
+    <button id="btn-today">Aujourd'hui</button>
+    <button id="btn-search" class="primary">🔍 Rechercher</button>
+    <button id="btn-sync">☁️ Sync</button>
+    <button id="btn-export">⤓ Export</button>
+    <button id="btn-import">⤒ Import</button>
+    <input type="file" id="file-import" accept="application/json" style="display:none">
+  </div>
+</header>
+
+<div class="layout">
+
+  <div id="search-panel" class="search-panel">
+    <div class="search-row">
+      <input type="text" id="search-input" placeholder="Mot-clé : protocole, tag, conclusion, commentaire…">
+      <select id="search-filter">
+        <option value="all">Tous les champs</option>
+        <option value="protocol">Protocole uniquement</option>
+        <option value="conclusion">Conclusions uniquement</option>
+        <option value="tags">Tags uniquement</option>
+        <option value="comment">Commentaire libre</option>
+        <option value="category">Catégorie</option>
+      </select>
+      <button id="btn-search-close" class="ghost">Fermer</button>
+    </div>
+    <div class="hint">La recherche couvre toutes les années. Clique un résultat pour ouvrir le jour.</div>
+    <div id="results" class="results"></div>
+  </div>
+
+  <div class="year-nav">
+    <button id="prev-year">◀</button>
+    <div class="year" id="year-label">2026</div>
+    <button id="next-year">▶</button>
+    <div class="legend" id="legend">
+      <span class="empty">Aucune catégorie pour le moment — crée-en une dans le détail d'un jour.</span>
+    </div>
+  </div>
+
+  <div class="calendar" id="calendar"></div>
+
+  <p class="muted" style="font-size:12px;margin-top:6px">
+    Données stockées localement + cloud (si sync activée). Astuce : utilise <b>⤓ Export</b> de temps en temps pour une sauvegarde manuelle.
+  </p>
+</div>
+
+<!-- Modal : détail d'un jour -->
+<div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal">
+    <header><h2 id="modal-title">Jour</h2></header>
+    <div class="modal-body">
+
+      <label>Catégorie (couleur sur calendrier)</label>
+      <div class="cat-chips" id="cat-chips"></div>
+      <div class="cat-row" style="margin-top:8px">
+        <input type="text" id="new-cat-name" placeholder="Nom d'une nouvelle catégorie" style="flex:1;min-width:160px">
+        <input type="color" id="new-cat-color" value="#b8336a" title="Couleur">
+        <button id="btn-add-cat">+ Ajouter</button>
+      </div>
+      <div class="hint">Les catégories sont mémorisées et réutilisables. Clic = sélectionner, × = supprimer.</div>
+
+      <label>Tags (Entrée ou virgule pour valider)</label>
+      <div class="tag-input" id="tag-container">
+        <input type="text" id="tag-input" placeholder="ex : SO2, batonnage, soutirage…">
+      </div>
+
+      <label>Protocole / étapes réalisées</label>
+      <textarea id="f-protocol" placeholder="Ex :&#10;1. Soutirage sous azote&#10;2. Ajout SO2 à 4 g/hL via solution à 5%&#10;3. Homogénéisation 15 min&#10;4. Contrôle SO2 libre après 24 h"></textarea>
+
+      <label>Conclusions / observations</label>
+      <textarea id="f-conclusion" placeholder="À retenir, à refaire, à éviter, points clés pour reproduire l'an prochain…"></textarea>
+
+      <label>Commentaire libre</label>
+      <textarea id="f-comment" placeholder="Notes diverses, contexte, météo, intervenants…"></textarea>
+
+      <label>Photos / pièces jointes (chemins ou URL)</label>
+      <div class="flex">
+        <input type="text" id="f-attachment-input" placeholder="Coller un chemin local ou une URL" style="flex:1">
+        <button id="btn-add-attachment">Ajouter</button>
+      </div>
+      <ul id="attachments-list" class="attachments"></ul>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-delete" class="danger">Supprimer ce jour</button>
+      <div class="spacer"></div>
+      <button id="btn-cancel" class="ghost">Annuler</button>
+      <button id="btn-save" class="primary">Enregistrer</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal : configuration sync -->
+<div class="modal-backdrop" id="sync-backdrop">
+  <div class="modal">
+    <header><h2>☁️ Synchronisation cloud (GitHub Gist)</h2></header>
+    <div class="modal-body">
+      <div class="box-info">
+        <b>Pourquoi GitHub Gist ?</b> Gratuit à vie, fonctionne sur tout appareil (ordi + tel), enregistrement automatique, historique des versions conservé chez GitHub. Ton agenda est stocké dans un <b>gist secret</b> (URL non-publique).
+      </div>
+      <div class="box-info">
+        <b>Setup (une seule fois) :</b><br>
+        1. Crée un compte gratuit sur <a href="https://github.com/signup" target="_blank" style="color:var(--accent-2)">github.com</a> si tu n'en as pas.<br>
+        2. Va sur <a href="https://github.com/settings/tokens/new?scopes=gist&description=Agenda%20Oeno" target="_blank" style="color:var(--accent-2)">cette page</a> (token classique).<br>
+        3. Coche uniquement la case <b>gist</b>, expiration "No expiration" (ou 1 an), clique <b>Generate token</b>.<br>
+        4. Copie le token (commence par <code>ghp_…</code>) et colle-le ci-dessous.<br>
+        5. Sur tes autres appareils : même app, même token → l'agenda se retrouve tout seul.
+      </div>
+
+      <label>Token GitHub (scope <code>gist</code>)</label>
+      <input type="password" id="sync-token" placeholder="ghp_…" style="width:100%">
+      <div class="hint">Stocké uniquement sur ton appareil (localStorage). Pour le retirer : bouton <b>Déconnecter</b> en bas.</div>
+
+      <label>Gist ID (auto-rempli après 1ère synchro)</label>
+      <input type="text" id="sync-gist-id" placeholder="auto-détecté" style="width:100%">
+      <div class="hint">Laisse vide la 1ère fois : l'app cherche ou crée le gist automatiquement.</div>
+
+      <label style="margin-top:14px">
+        <input type="checkbox" id="sync-auto" checked style="vertical-align:middle;margin-right:6px">
+        Enregistrement continu (push auto à chaque modification + pull toutes les 30 s)
+      </label>
+
+      <div id="sync-info" class="box-info" style="display:none"></div>
+    </div>
+    <div class="modal-footer">
+      <button id="btn-sync-disconnect" class="danger">Déconnecter</button>
+      <div class="spacer"></div>
+      <button id="btn-sync-cancel" class="ghost">Fermer</button>
+      <button id="btn-sync-pull">⤓ Tirer du cloud</button>
+      <button id="btn-sync-save" class="primary">Connecter & sync</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============================ [CONFIG] ============================ */
+const CONFIG = {
+  storageKey:    'agenda-oeno-data',
+  categoriesKey: 'agenda-oeno-categories',
+  syncKey:       'agenda-oeno-sync',
+  gistDescription:'agenda-oeno-sync-v1',
+  gistFilename:  'agenda-oeno.json',
+  pushDebounceMs:2000,
+  pullEveryMs:   30000,
+  startYear: 2025,
+  endYear:   2035,
+  monthsFr: ['Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'],
+  daysFr:   ['L','M','M','J','V','S','D'],
+};
+
+/* ============================ [ÉTAT GLOBAL] ============================ */
+let DATA       = loadJSON(CONFIG.storageKey, {});
+let CATEGORIES = loadJSON(CONFIG.categoriesKey, []);
+let SYNC       = loadJSON(CONFIG.syncKey, { token:'', gistId:'', lastSync:null, autoSync:true });
+let currentYear = (new Date()).getFullYear();
+let currentDate = null;
+let currentTags = [];
+let currentAttachments = [];
+let currentCategoryId = '';
+let pushTimer = null;
+let pullTimer = null;
+let isPushing = false;
+let isPulling = false;
+
+/* ============================ [PERSISTANCE] ============================ */
+function loadJSON(key,fallback){try{return JSON.parse(localStorage.getItem(key)||JSON.stringify(fallback))}catch(e){return fallback}}
+function saveData(){       localStorage.setItem(CONFIG.storageKey,    JSON.stringify(DATA));       schedulePush()}
+function saveCategories(){ localStorage.setItem(CONFIG.categoriesKey, JSON.stringify(CATEGORIES)); schedulePush()}
+function saveSync(){       localStorage.setItem(CONFIG.syncKey,       JSON.stringify(SYNC))}
+
+/* ============================ [UTILS] ============================ */
+function pad(n){return String(n).padStart(2,'0')}
+function dateKey(y,m,d){return `${y}-${pad(m+1)}-${pad(d)}`}
+function todayKey(){const t=new Date();return dateKey(t.getFullYear(),t.getMonth(),t.getDate())}
+function frFullDate(key){
+  const [y,m,d]=key.split('-').map(Number);
+  const dt=new Date(y,m-1,d);
+  const jours=['Dimanche','Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi'];
+  return `${jours[dt.getDay()]} ${d} ${CONFIG.monthsFr[m-1]} ${y}`;
+}
+function daysInMonth(y,m){return new Date(y,m+1,0).getDate()}
+function firstDow(y,m){let d=new Date(y,m,1).getDay();return d===0?6:d-1}
+function uid(){return 'c'+Math.random().toString(36).slice(2,9)}
+function findCat(id){return CATEGORIES.find(c=>c.id===id)}
+function escapeHtml(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+
+/* ============================ [SYNC GITHUB GIST] ============================ */
+function authHeaders(){
+  return {
+    'Authorization':`Bearer ${SYNC.token}`,
+    'Accept':'application/vnd.github+json',
+    'Content-Type':'application/json',
+    'X-GitHub-Api-Version':'2022-11-28'
+  };
+}
+
+function setStatus(state, extra){
+  const el=document.getElementById('sync-status');
+  if(!el)return;
+  const map={
+    idle:    {dot:'#888',    text:'Hors-sync'},
+    pending: {dot:'#d4af37', text:'En attente…'},
+    syncing: {dot:'#d4af37', text:'Sync…'},
+    synced:  {dot:'#6b8e4e', text:`Synchronisé ${SYNC.lastSync?'· '+new Date(SYNC.lastSync).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):''}`},
+    error:   {dot:'#c44a3a', text:`Erreur${extra?' : '+extra:''}`},
+    offline: {dot:'#c97b3c', text:'Hors-ligne'},
+  };
+  const v=map[state]||map.idle;
+  el.innerHTML=`<span class="status-dot" style="background:${v.dot}"></span>${v.text}`;
+  el.title = state==='error' ? (extra||'Erreur de synchro') : 'Cliquer pour configurer la sync';
+}
+
+function schedulePush(){
+  if(!SYNC.token || !SYNC.autoSync) return;
+  setStatus('pending');
+  clearTimeout(pushTimer);
+  pushTimer=setTimeout(pushToGist, CONFIG.pushDebounceMs);
+}
+
+async function findGistByDescription(){
+  const res = await fetch('https://api.github.com/gists?per_page=100',{headers:authHeaders()});
+  if(!res.ok) throw new Error('list gists '+res.status);
+  const list = await res.json();
+  const found = list.find(g => g.description === CONFIG.gistDescription);
+  return found ? found.id : null;
+}
+
+async function createGist(payload){
+  const res = await fetch('https://api.github.com/gists',{
+    method:'POST', headers:authHeaders(),
+    body: JSON.stringify({
+      description: CONFIG.gistDescription,
+      public: false,
+      files: { [CONFIG.gistFilename]: { content: payload } }
+    })
+  });
+  if(!res.ok) throw new Error('create gist '+res.status);
+  const j = await res.json();
+  return j.id;
+}
+
+async function updateGist(id, payload){
+  const res = await fetch(`https://api.github.com/gists/${id}`,{
+    method:'PATCH', headers:authHeaders(),
+    body: JSON.stringify({ files:{ [CONFIG.gistFilename]: { content: payload } } })
+  });
+  if(!res.ok) throw new Error('update gist '+res.status);
+  return res.json();
+}
+
+async function fetchGist(id){
+  const res = await fetch(`https://api.github.com/gists/${id}`,{headers:authHeaders()});
+  if(!res.ok) throw new Error('get gist '+res.status);
+  return res.json();
+}
+
+function buildPayload(){
+  return JSON.stringify({
+    _meta:{ version:2, updated:new Date().toISOString() },
+    categories: CATEGORIES,
+    entries: DATA
+  },null,2);
+}
+
+async function pushToGist(){
+  if(!SYNC.token || isPushing) return;
+  if(!navigator.onLine){ setStatus('offline'); return; }
+  isPushing=true;
+  setStatus('syncing');
+  try{
+    let id = SYNC.gistId;
+    if(!id){
+      id = await findGistByDescription();
+      if(!id) id = await createGist(buildPayload());
+      else    await updateGist(id, buildPayload());
+      SYNC.gistId = id;
+    } else {
+      await updateGist(id, buildPayload());
+    }
+    SYNC.lastSync = new Date().toISOString();
+    saveSync();
+    setStatus('synced');
+  }catch(e){
+    console.error('push',e);
+    setStatus('error', e.message);
+  } finally { isPushing=false; }
+}
+
+async function pullFromGist(){
+  if(!SYNC.token || isPulling) return;
+  if(!navigator.onLine){ setStatus('offline'); return; }
+  // ne pas écraser pendant édition
+  if(document.getElementById('modal-backdrop').classList.contains('open')) return;
+  isPulling=true;
+  setStatus('syncing');
+  try{
+    let id = SYNC.gistId;
+    if(!id){
+      id = await findGistByDescription();
+      if(!id){
+        // rien sur le cloud → on pousse l'état local
+        isPulling=false;
+        await pushToGist();
+        return;
+      }
+      SYNC.gistId=id; saveSync();
+    }
+    const gist = await fetchGist(id);
+    const content = gist.files?.[CONFIG.gistFilename]?.content;
+    if(!content){ throw new Error('gist vide'); }
+    const remote = JSON.parse(content);
+    const changed = mergeRemote(remote);
+    if(changed){
+      localStorage.setItem(CONFIG.storageKey, JSON.stringify(DATA));
+      localStorage.setItem(CONFIG.categoriesKey, JSON.stringify(CATEGORIES));
+      renderCalendar(); renderLegend();
+    }
+    SYNC.lastSync = new Date().toISOString();
+    saveSync();
+    setStatus('synced');
+  }catch(e){
+    console.error('pull',e);
+    setStatus('error', e.message);
+  } finally { isPulling=false; }
+}
+
+function mergeRemote(remote){
+  let changed=false;
+  const rEntries = remote.entries || {};
+  const rCats    = remote.categories || [];
+  // entrées : last-write-wins via .updated
+  for(const [key,rE] of Object.entries(rEntries)){
+    const lE = DATA[key];
+    if(!lE){ DATA[key]=rE; changed=true; continue; }
+    const rT = Date.parse(rE.updated||0)||0;
+    const lT = Date.parse(lE.updated||0)||0;
+    if(rT > lT){ DATA[key]=rE; changed=true; }
+  }
+  // catégories : fusion par id
+  const ids = new Set(CATEGORIES.map(c=>c.id));
+  rCats.forEach(c=>{ if(!ids.has(c.id)){ CATEGORIES.push(c); changed=true; }});
+  return changed;
+}
+
+function startSyncLoop(){
+  clearInterval(pullTimer);
+  if(SYNC.token && SYNC.autoSync){
+    pullTimer = setInterval(pullFromGist, CONFIG.pullEveryMs);
+  }
+}
+
+window.addEventListener('online',  ()=>{ if(SYNC.token) pullFromGist(); });
+window.addEventListener('offline', ()=>{ setStatus('offline'); });
+// flush au départ
+window.addEventListener('beforeunload', ()=>{
+  if(pushTimer){ clearTimeout(pushTimer); /* push best-effort via sendBeacon impossible avec PATCH; on accepte */ }
+});
+
+/* ============================ [RENDU CALENDRIER] ============================ */
+function renderCalendar(){
+  document.getElementById('year-label').textContent = currentYear;
+  const cal = document.getElementById('calendar'); cal.innerHTML='';
+  const today = todayKey();
+  for(let m=0;m<12;m++){
+    const div=document.createElement('div'); div.className='month';
+    let html=`<h3>${CONFIG.monthsFr[m]}</h3><div class="grid">`;
+    CONFIG.daysFr.forEach(d=>html+=`<div class="dow">${d}</div>`);
+    const off=firstDow(currentYear,m);
+    for(let i=0;i<off;i++) html+='<div class="day empty"></div>';
+    const dim=daysInMonth(currentYear,m);
+    for(let d=1;d<=dim;d++){
+      const k=dateKey(currentYear,m,d);
+      const entry=DATA[k];
+      const cls=['day']; let style='';
+      if(entry){ cls.push('has-entry'); const cat=findCat(entry.categoryId); style=`style="background:${cat?cat.color:'#5a4a3a'}"`; }
+      if(k===today) cls.push('today');
+      const cat=entry?findCat(entry.categoryId):null;
+      const title=`${k}${entry?(' — '+(cat?cat.name:'entrée')):''}`;
+      html+=`<div class="${cls.join(' ')}" ${style} data-date="${k}" title="${title}">${d}</div>`;
+    }
+    html+='</div>';
+    div.innerHTML=html; cal.appendChild(div);
+  }
+  cal.querySelectorAll('.day:not(.empty)').forEach(el=>el.addEventListener('click',()=>openModal(el.dataset.date)));
+}
+function renderLegend(){
+  const box=document.getElementById('legend');
+  if(!CATEGORIES.length){ box.innerHTML='<span class="empty">Aucune catégorie pour le moment — crée-en une dans le détail d\'un jour.</span>'; return; }
+  box.innerHTML=CATEGORIES.map(c=>`<span class="item"><span class="sw" style="background:${c.color}"></span>${escapeHtml(c.name)}</span>`).join('');
+}
+
+/* ============================ [CATÉGORIES] ============================ */
+function renderCatChips(){
+  const box=document.getElementById('cat-chips');
+  if(!CATEGORIES.length){ box.innerHTML='<span class="muted" style="font-size:12px">Aucune catégorie — crée la première ci-dessous.</span>'; return; }
+  box.innerHTML='';
+  const none=document.createElement('span');
+  none.className='cat-chip cat-none'+(currentCategoryId===''?' selected':'');
+  none.textContent='— aucune —';
+  none.addEventListener('click',()=>{currentCategoryId='';renderCatChips()});
+  box.appendChild(none);
+  CATEGORIES.forEach(c=>{
+    const el=document.createElement('span');
+    el.className='cat-chip'+(currentCategoryId===c.id?' selected':'');
+    el.style.background=c.color;
+    el.innerHTML=`${escapeHtml(c.name)} <span class="del" title="Supprimer">×</span>`;
+    el.addEventListener('click',e=>{
+      if(e.target.classList.contains('del')){
+        if(confirm(`Supprimer la catégorie "${c.name}" ?\nLes jours qui l'utilisent restent intacts mais ne seront plus colorés.`)){
+          CATEGORIES = CATEGORIES.filter(x=>x.id!==c.id);
+          if(currentCategoryId===c.id) currentCategoryId='';
+          saveCategories(); renderCatChips(); renderLegend(); renderCalendar();
+        }
+        return;
+      }
+      currentCategoryId=c.id; renderCatChips();
+    });
+    box.appendChild(el);
+  });
+}
+function addCategoryFromForm(){
+  const name=document.getElementById('new-cat-name').value.trim();
+  const color=document.getElementById('new-cat-color').value;
+  if(!name) return;
+  const existing=CATEGORIES.find(c=>c.name.toLowerCase()===name.toLowerCase());
+  if(existing){ currentCategoryId=existing.id; }
+  else{
+    const cat={id:uid(),name,color};
+    CATEGORIES.push(cat); saveCategories(); currentCategoryId=cat.id;
+  }
+  document.getElementById('new-cat-name').value='';
+  renderCatChips(); renderLegend();
+}
+
+/* ============================ [MODAL JOUR] ============================ */
+function openModal(key){
+  currentDate=key;
+  const entry=DATA[key]||{};
+  document.getElementById('modal-title').textContent=frFullDate(key);
+  currentCategoryId=entry.categoryId||'';
+  document.getElementById('f-protocol').value   = entry.protocol   || '';
+  document.getElementById('f-conclusion').value = entry.conclusion || '';
+  document.getElementById('f-comment').value    = entry.comment    || '';
+  currentTags=(entry.tags||[]).slice();
+  currentAttachments=(entry.attachments||[]).slice();
+  renderCatChips(); renderTags(); renderAttachments();
+  document.getElementById('modal-backdrop').classList.add('open');
+}
+function closeModal(){ document.getElementById('modal-backdrop').classList.remove('open'); currentDate=null; }
+
+function renderTags(){
+  const c=document.getElementById('tag-container');
+  c.querySelectorAll('.tag').forEach(t=>t.remove());
+  const input=document.getElementById('tag-input');
+  currentTags.forEach((t,i)=>{
+    const el=document.createElement('span'); el.className='tag';
+    el.innerHTML=`${escapeHtml(t)} <span class="x" data-i="${i}">×</span>`;
+    c.insertBefore(el,input);
+  });
+  c.querySelectorAll('.x').forEach(x=>x.addEventListener('click',e=>{currentTags.splice(+e.target.dataset.i,1);renderTags()}));
+}
+function renderAttachments(){
+  const ul=document.getElementById('attachments-list'); ul.innerHTML='';
+  currentAttachments.forEach((a,i)=>{
+    const li=document.createElement('li');
+    li.innerHTML=`📎 <span style="word-break:break-all;flex:1">${escapeHtml(a)}</span> <span class="x" data-i="${i}">×</span>`;
+    ul.appendChild(li);
+  });
+  ul.querySelectorAll('.x').forEach(x=>x.addEventListener('click',e=>{currentAttachments.splice(+e.target.dataset.i,1);renderAttachments()}));
+}
+
+function saveEntry(){
+  if(!currentDate) return;
+  const entry={
+    categoryId: currentCategoryId||'',
+    tags: currentTags.slice(),
+    protocol: document.getElementById('f-protocol').value.trim(),
+    conclusion: document.getElementById('f-conclusion').value.trim(),
+    comment: document.getElementById('f-comment').value.trim(),
+    attachments: currentAttachments.slice(),
+    updated: new Date().toISOString(),
+  };
+  const empty=!entry.categoryId && !entry.tags.length && !entry.protocol && !entry.conclusion && !entry.comment && !entry.attachments.length;
+  if(empty){ delete DATA[currentDate]; } else { DATA[currentDate]=entry; }
+  saveData(); renderCalendar(); closeModal();
+}
+function deleteEntry(){
+  if(!currentDate) return;
+  if(!confirm('Supprimer cette journée ?')) return;
+  delete DATA[currentDate]; saveData(); renderCalendar(); closeModal();
+}
+
+/* ============================ [RECHERCHE] ============================ */
+function search(query,filter){
+  const q=query.trim().toLowerCase(); if(!q) return [];
+  const out=[];
+  for(const [key,entry] of Object.entries(DATA)){
+    const cat=findCat(entry.categoryId);
+    let hay='';
+    if(filter==='all')            hay=[entry.protocol,entry.conclusion,entry.comment,(entry.tags||[]).join(' '),cat?cat.name:''].join(' \n ');
+    else if(filter==='protocol')  hay=entry.protocol||'';
+    else if(filter==='conclusion')hay=entry.conclusion||'';
+    else if(filter==='tags')      hay=(entry.tags||[]).join(' ');
+    else if(filter==='comment')   hay=entry.comment||'';
+    else if(filter==='category')  hay=cat?cat.name:'';
+    if(hay.toLowerCase().includes(q)) out.push({key,entry,cat,snippet:makeSnippet(hay,q)});
+  }
+  out.sort((a,b)=>b.key.localeCompare(a.key));
+  return out;
+}
+function makeSnippet(text,q){
+  const lower=text.toLowerCase(); const idx=lower.indexOf(q);
+  if(idx<0) return escapeHtml(text.slice(0,180));
+  const start=Math.max(0,idx-60), end=Math.min(text.length,idx+q.length+120);
+  let snip=(start>0?'…':'')+text.slice(start,end)+(end<text.length?'…':'');
+  const re=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');
+  return escapeHtml(snip).replace(re,m=>`<mark>${m}</mark>`);
+}
+function runSearch(){
+  const q=document.getElementById('search-input').value;
+  const f=document.getElementById('search-filter').value;
+  const res=search(q,f); const box=document.getElementById('results');
+  if(!q.trim()){box.innerHTML='<div class="no-results">Tape un mot-clé ci-dessus.</div>';return}
+  if(!res.length){box.innerHTML='<div class="no-results">Aucun résultat.</div>';return}
+  box.innerHTML='';
+  res.forEach(r=>{
+    const el=document.createElement('div'); el.className='result';
+    const catHtml = r.cat ? `· <span style="color:${r.cat.color}">●</span> ${escapeHtml(r.cat.name)}` : '';
+    el.innerHTML=`<div class="date">${frFullDate(r.key)} ${catHtml}</div><div class="snippet">${r.snippet}</div>`;
+    el.addEventListener('click',()=>{
+      const y=Number(r.key.split('-')[0]);
+      if(y!==currentYear){currentYear=y;renderCalendar()}
+      openModal(r.key);
+    });
+    box.appendChild(el);
+  });
+}
+
+/* ============================ [EXPORT / IMPORT MANUEL] ============================ */
+function exportJson(){
+  const blob=new Blob([buildPayload()],{type:'application/json'});
+  const url=URL.createObjectURL(blob); const a=document.createElement('a');
+  const now=new Date().toISOString().slice(0,10);
+  a.href=url; a.download=`agenda-oeno_${now}.json`;
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+function importJson(file){
+  const r=new FileReader();
+  r.onload=()=>{
+    try{
+      const obj=JSON.parse(r.result);
+      let newData,newCats;
+      if(obj && obj.entries && Array.isArray(obj.categories)){ newData=obj.entries; newCats=obj.categories; }
+      else if(obj && typeof obj==='object' && !Array.isArray(obj)){ newData=obj; newCats=CATEGORIES; }
+      else throw new Error('Format invalide');
+      const replace=confirm('OK = REMPLACER toutes les données actuelles.\nAnnuler = FUSIONNER avec l\'existant.');
+      if(replace){ DATA=newData; CATEGORIES=newCats; }
+      else{
+        DATA=Object.assign({},DATA,newData);
+        const ids=new Set(CATEGORIES.map(c=>c.id));
+        newCats.forEach(c=>{if(!ids.has(c.id))CATEGORIES.push(c)});
+      }
+      localStorage.setItem(CONFIG.storageKey,JSON.stringify(DATA));
+      localStorage.setItem(CONFIG.categoriesKey,JSON.stringify(CATEGORIES));
+      renderCalendar(); renderLegend(); schedulePush();
+      alert('Import OK : '+Object.keys(DATA).length+' jours, '+CATEGORIES.length+' catégories.');
+    }catch(e){alert('Erreur import : '+e.message)}
+  };
+  r.readAsText(file);
+}
+
+/* ============================ [MODAL SYNC] ============================ */
+function openSyncModal(){
+  document.getElementById('sync-token').value   = SYNC.token||'';
+  document.getElementById('sync-gist-id').value = SYNC.gistId||'';
+  document.getElementById('sync-auto').checked  = SYNC.autoSync!==false;
+  const info=document.getElementById('sync-info');
+  if(SYNC.lastSync){
+    info.style.display='block';
+    info.innerHTML=`<b>Dernière synchro :</b> ${new Date(SYNC.lastSync).toLocaleString('fr-FR')}<br><b>Gist :</b> ${SYNC.gistId||'(non créé)'}`;
+  } else info.style.display='none';
+  document.getElementById('sync-backdrop').classList.add('open');
+}
+function closeSyncModal(){ document.getElementById('sync-backdrop').classList.remove('open'); }
+
+async function saveSyncConfig(){
+  const tok = document.getElementById('sync-token').value.trim();
+  const gid = document.getElementById('sync-gist-id').value.trim();
+  const auto= document.getElementById('sync-auto').checked;
+  if(!tok){ alert('Colle d\'abord ton token GitHub.'); return; }
+  SYNC.token = tok; SYNC.gistId = gid; SYNC.autoSync = auto;
+  saveSync();
+  setStatus('syncing');
+  // d'abord on essaie de récupérer le distant, sinon on pousse
+  await pullFromGist();
+  if(!SYNC.gistId) await pushToGist();
+  startSyncLoop();
+  closeSyncModal();
+}
+async function disconnectSync(){
+  if(!confirm('Déconnecter la synchro ? Les données locales restent intactes, le gist GitHub n\'est PAS supprimé (tu peux le retirer manuellement sur gist.github.com).')) return;
+  SYNC = { token:'', gistId:'', lastSync:null, autoSync:true };
+  saveSync(); clearInterval(pullTimer); clearTimeout(pushTimer);
+  setStatus('idle'); closeSyncModal();
+}
+
+/* ============================ [BINDINGS] ============================ */
+document.getElementById('prev-year').onclick = ()=>{if(currentYear>CONFIG.startYear){currentYear--;renderCalendar()}};
+document.getElementById('next-year').onclick = ()=>{if(currentYear<CONFIG.endYear){currentYear++;renderCalendar()}};
+document.getElementById('btn-today').onclick = ()=>{currentYear=(new Date()).getFullYear();renderCalendar();openModal(todayKey())};
+document.getElementById('btn-search').onclick = ()=>{document.getElementById('search-panel').classList.add('open');document.getElementById('search-input').focus()};
+document.getElementById('btn-search-close').onclick = ()=>document.getElementById('search-panel').classList.remove('open');
+document.getElementById('search-input').addEventListener('input',runSearch);
+document.getElementById('search-filter').addEventListener('change',runSearch);
+document.getElementById('btn-save').onclick = saveEntry;
+document.getElementById('btn-cancel').onclick = closeModal;
+document.getElementById('btn-delete').onclick = deleteEntry;
+document.getElementById('btn-export').onclick = exportJson;
+document.getElementById('btn-import').onclick = ()=>document.getElementById('file-import').click();
+document.getElementById('file-import').addEventListener('change',e=>{if(e.target.files[0])importJson(e.target.files[0]);e.target.value=''});
+
+document.getElementById('btn-add-cat').onclick = addCategoryFromForm;
+document.getElementById('new-cat-name').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();addCategoryFromForm()}});
+
+document.getElementById('btn-sync').onclick = openSyncModal;
+document.getElementById('sync-status').onclick = openSyncModal;
+document.getElementById('btn-sync-cancel').onclick = closeSyncModal;
+document.getElementById('btn-sync-save').onclick = saveSyncConfig;
+document.getElementById('btn-sync-pull').onclick = async ()=>{
+  if(!SYNC.token){alert('Connecte-toi d\'abord avec un token.');return}
+  await pullFromGist();
+  alert('Pull terminé. Jours en mémoire : '+Object.keys(DATA).length);
+};
+document.getElementById('btn-sync-disconnect').onclick = disconnectSync;
+
+document.getElementById('tag-input').addEventListener('keydown',e=>{
+  if(e.key==='Enter'||e.key===','){
+    e.preventDefault();
+    const v=e.target.value.trim().replace(/,$/,'');
+    if(v && !currentTags.includes(v)){currentTags.push(v);renderTags()}
+    e.target.value='';
+  } else if(e.key==='Backspace' && !e.target.value && currentTags.length){ currentTags.pop(); renderTags(); }
+});
+
+document.getElementById('btn-add-attachment').onclick = ()=>{
+  const inp=document.getElementById('f-attachment-input'); const v=inp.value.trim();
+  if(v){currentAttachments.push(v);renderAttachments();inp.value=''}
+};
+document.getElementById('f-attachment-input').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('btn-add-attachment').click()}});
+
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='k'){ e.preventDefault(); document.getElementById('btn-search').click(); }
+  else if(e.key==='Escape'){ closeModal(); closeSyncModal(); document.getElementById('search-panel').classList.remove('open'); }
+});
+
+/* ============================ [INIT] ============================ */
+renderCalendar();
+renderLegend();
+if(SYNC.token){
+  setStatus('syncing');
+  pullFromGist().then(()=>startSyncLoop());
+} else {
+  setStatus('idle');
+}
+</script>
+</body>
+</html>
